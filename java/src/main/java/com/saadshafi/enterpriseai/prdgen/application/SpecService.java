@@ -1,49 +1,40 @@
 package com.saadshafi.enterpriseai.prdgen.application;
 
-import com.saadshafi.enterpriseai.prdgen.domain.spec.MeetingNotesParser;
-import com.saadshafi.enterpriseai.prdgen.domain.spec.NoteItem;
-import com.saadshafi.enterpriseai.prdgen.domain.spec.PrdRenderer;
-import com.saadshafi.enterpriseai.prdgen.domain.spec.Spec;
-import com.saadshafi.enterpriseai.prdgen.domain.spec.StoryGenerator;
-import com.saadshafi.enterpriseai.prdgen.domain.spec.TrackerPort;
-import com.saadshafi.enterpriseai.prdgen.domain.spec.UserStory;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import com.saadshafi.enterpriseai.prdgen.domain.model.Prediction;
+import com.saadshafi.enterpriseai.prdgen.domain.model.SpecRequest;
+import com.saadshafi.enterpriseai.prdgen.domain.model.SpecResult;
+import com.saadshafi.enterpriseai.prdgen.domain.policy.RiskPolicy;
+import com.saadshafi.enterpriseai.prdgen.domain.port.in.AnalyzeSpecUseCase;
+import com.saadshafi.enterpriseai.prdgen.domain.port.out.AuditPort;
+import com.saadshafi.enterpriseai.prdgen.domain.port.out.ModelInferencePort;
+import java.util.Objects;
 
-/** Use cases for the spec lifecycle. */
-public final class SpecService {
+/**
+ * Application service (use case). Framework-free: it only knows ports, which keeps it
+ * testable without Spring and lets adapters be swapped (Adapter + Strategy patterns).
+ */
+public final class SpecService implements AnalyzeSpecUseCase {
 
-    private final MeetingNotesParser parser = new MeetingNotesParser();
-    private final StoryGenerator generator = new StoryGenerator();
-    private final PrdRenderer renderer = new PrdRenderer();
-    private final TrackerPort tracker;
-    private final Map<String, Spec> specs = new ConcurrentHashMap<>();
+    private final ModelInferencePort inference;
+    private final AuditPort audit;
+    private final RiskPolicy policy;
 
-    public SpecService(TrackerPort tracker) {
-        this.tracker = tracker;
+    public SpecService(ModelInferencePort inference, AuditPort audit, RiskPolicy policy) {
+        this.inference = Objects.requireNonNull(inference);
+        this.audit = Objects.requireNonNull(audit);
+        this.policy = Objects.requireNonNull(policy);
     }
 
-    public Spec draft(String author, String title, String notes, String keyPrefix) {
-        List<NoteItem> items = parser.parse(notes);
-        List<UserStory> stories = generator.generate(items, keyPrefix);
-        Spec spec = new Spec(UUID.randomUUID().toString(), author, renderer.render(title, items, stories), stories);
-        specs.put(spec.id(), spec);
-        return spec;
-    }
-
-    public Optional<Spec> find(String id) {
-        return Optional.ofNullable(specs.get(id));
-    }
-
-    public List<String> publish(Spec spec) {
-        if (spec.status() != Spec.Status.APPROVED) {
-            throw new IllegalStateException("only approved specs can be published");
-        }
-        List<String> keys = tracker.publish(spec);
-        spec.markPublished();
-        return keys;
+    @Override
+    public SpecResult analyze(SpecRequest request) {
+        Prediction prediction = inference.predict(request);
+        SpecResult result = new SpecResult(
+                request.subjectId(),
+                prediction.score(),
+                policy.classify(prediction.score()),
+                prediction.reasons(),
+                prediction.modelVersion());
+        audit.record(request, result);
+        return result;
     }
 }
